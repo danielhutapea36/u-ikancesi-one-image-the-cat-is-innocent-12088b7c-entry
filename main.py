@@ -1,91 +1,85 @@
 #!/usr/bin/env python3
-"""Write entry.png (the cat is innocent) to the output directory.
+"""Drop the entry picture into the grader's output folder.
 
-Standard library only. No network, no randomness, no timestamps.
-The image is a fixed asset shipped with this entry; the program copies
-it byte-for-byte so the grader sees exactly the picture that was built.
+The picture ships with this entry as entry.png. This program hands the
+grader an exact copy of it and does nothing else: plain standard library,
+no network, no clock, no dice. Run it twice and the bytes match.
 
-Output directory: $MAKEFUN_OUTPUT_DIR if set, else /output.
-
-Before writing, the program validates the shipped image against the
-competition gate: it must be a whole PNG (magic bytes), at most
-1,048,576 bytes and at most 1024x1024 pixels. `--self-test` runs the
-same validation without writing anything.
+The folder comes from MAKEFUN_OUTPUT_DIR, or /output when that is unset.
+Before copying, the picture is checked against the competition gate: a
+whole PNG, no more than 1,048,576 bytes, no side longer than 1024 pixels.
+Pass --self-test to run only the check and write nothing.
 """
-import os
-import struct
-import sys
-from pathlib import Path
+import os, sys
+import pathlib
 
-SOURCE_NAME = "entry.png"
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-MAX_BYTES = 1_048_576
-MAX_DIMENSION = 1024
+IMAGE_FILE = "entry.png"
+SIZE_LIMIT = 1048576
+SIDE_LIMIT = 1024
+MAGIC = bytes((0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
 
 
-def png_dimensions(data: bytes) -> tuple[int, int]:
-    """Return (width, height) from a PNG's IHDR chunk."""
-    if len(data) < 33 or data[:8] != PNG_MAGIC:
+def picture_size(blob):
+    """Read width and height out of a PNG's IHDR chunk."""
+    if len(blob) < 33 or blob[:8] != MAGIC:
         raise ValueError("not a PNG file")
-    if data[12:16] != b"IHDR":
+    if blob[12:16] != bytes("IHDR", "ascii"):
         raise ValueError("PNG has no IHDR chunk")
-    width, height = struct.unpack(">II", data[16:24])
+    width = int.from_bytes(blob[16:20], "big")
+    height = int.from_bytes(blob[20:24], "big")
     return width, height
 
 
-def validate(data: bytes) -> tuple[int, int]:
-    """Check the image against the competition gate; return dimensions."""
-    if len(data) > MAX_BYTES:
-        raise ValueError(f"image is {len(data)} bytes, over the 1 MiB cap")
-    width, height = png_dimensions(data)
-    if width > MAX_DIMENSION or height > MAX_DIMENSION:
-        raise ValueError(f"image is {width}x{height}, over the 1024x1024 cap")
+def check_gate(blob):
+    """Refuse a picture the gate would refuse; return its size."""
+    if len(blob) < 8 or blob[-8:-4] != bytes("IEND", "ascii"):
+        raise ValueError("PNG is truncated: no IEND chunk at the end")
+    if len(blob) > SIZE_LIMIT:
+        raise ValueError("picture is " + str(len(blob)) + " bytes, over the 1 MiB cap")
+    width, height = picture_size(blob)
+    if width > SIDE_LIMIT or height > SIDE_LIMIT:
+        raise ValueError("picture is " + str(width) + "x" + str(height) + ", over the 1024x1024 cap")
     return width, height
 
 
-def self_test(source: Path) -> int:
-    if not source.is_file():
-        print(f"error: source not found: {source}", file=sys.stderr)
+def selftest(picture):
+    if not picture.is_file():
+        print("self-test failed: no such picture: " + str(picture), file=sys.stderr)
         return 1
     try:
-        width, height = validate(source.read_bytes())
-    except (OSError, ValueError) as exc:
-        print(f"self-test failed: {exc}", file=sys.stderr)
+        blob = open(picture, "rb").read()
+        width, height = check_gate(blob)
+    except (OSError, ValueError) as problem:
+        print("self-test failed: " + str(problem), file=sys.stderr)
         return 1
-    print(f"self-test passed: {source.name} is a valid PNG, "
-          f"{width}x{height}, {source.stat().st_size} bytes")
+    print("self-test passed: " + picture.name + " is a valid PNG, " + str(width) + "x" + str(height) + ", " + str(len(blob)) + " bytes")
     return 0
 
 
-def main(argv: list[str]) -> int:
-    source = Path(__file__).resolve().parent / SOURCE_NAME
-    if "--self-test" in argv:
-        return self_test(source)
-    if not source.is_file():
-        print(f"error: source not found: {source}", file=sys.stderr)
+def run(arguments):
+    picture = pathlib.Path(__file__).resolve().parent / IMAGE_FILE
+    if "--self-test" in arguments:
+        return selftest(picture)
+    if not picture.is_file():
+        print("missing picture: " + str(picture), file=sys.stderr)
         return 1
-
     try:
-        data = source.read_bytes()
-        width, height = validate(data)
-    except (OSError, ValueError) as exc:
-        print(f"error: invalid source image: {exc}", file=sys.stderr)
+        blob = open(picture, "rb").read()
+        width, height = check_gate(blob)
+    except (OSError, ValueError) as problem:
+        print("bad picture: " + str(problem), file=sys.stderr)
         return 1
-
-    output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output")
-    destination = output_dir / SOURCE_NAME
-
+    folder = pathlib.Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+    target = folder / IMAGE_FILE
     try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
-    except OSError as exc:
-        print(f"error: failed to copy {source} to {destination}: {exc}",
-              file=sys.stderr)
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb") as handle:
+            handle.write(blob)
+    except OSError as problem:
+        print("cannot write " + str(target) + ": " + str(problem), file=sys.stderr)
         return 1
-
-    print(f"wrote {destination} ({len(data)} bytes, {width}x{height})")
+    print("wrote " + str(target) + " (" + str(len(blob)) + " bytes, " + str(width) + "x" + str(height) + ")")
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+raise SystemExit(run(sys.argv[1:]))
